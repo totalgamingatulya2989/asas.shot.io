@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Asas Shot.io</title>
+<style>
+body { margin:0; overflow:hidden; background:#000; font-family:Arial,sans-serif; }
+canvas { display:block; }
+#ui { position:absolute; top:0; left:0; width:100%; height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; color:white; }
+button { font-size:20px; padding:12px 24px; margin:10px; border:none; border-radius:12px; cursor:pointer; transition:0.2s; }
+button:hover { transform:scale(1.1); box-shadow:0 0 12px rgba(255,255,0,0.8); }
+#touchControls { position:absolute; bottom:20px; left:20px; display:flex; flex-direction:column; gap:10px; z-index:10; }
+.touchRow { display:flex; gap:10px; justify-content:center; }
+.touchBtn { width:70px; height:70px; background:rgba(255,255,255,0.2); border-radius:50%; font-size:30px; display:flex; align-items:center; justify-content:center; user-select:none; color:white; }
+#fireBtn, #boostBtn { position:absolute; width:80px; height:80px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:30px; user-select:none; }
+#fireBtn { background:rgba(255,0,0,0.5); bottom:40px; right:40px; }
+#boostBtn { background:rgba(0,255,0,0.5); bottom:140px; right:40px; font-size:25px; }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+
+<div id="ui">
+  <h1 style="color:yellow; font-size:60px; text-shadow:2px 2px 8px #000;">Asas Shot.io</h1>
+  <button id="startBtn" style="background:linear-gradient(45deg,#00f,#0ff); color:white;">Start Game</button>
+  <button id="settingsBtn" style="background:linear-gradient(45deg,#f00,#900); color:white;">Settings</button>
+</div>
+
+<!-- Mobile Touch Controls -->
+<div id="touchControls" style="display:none;">
+  <div class="touchRow">
+    <div></div>
+    <div class="touchBtn" id="upBtn">▲</div>
+    <div></div>
+  </div>
+  <div class="touchRow">
+    <div class="touchBtn" id="leftBtn">◀</div>
+    <div class="touchBtn" id="downBtn">▼</div>
+    <div class="touchBtn" id="rightBtn">▶</div>
+  </div>
+</div>
+
+<div id="fireBtn" style="display:none;">💥</div>
+<div id="boostBtn" style="display:none;">⚡</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+let WIDTH = window.innerWidth, HEIGHT = window.innerHeight;
+canvas.width = WIDTH; canvas.height = HEIGHT;
+
+let keys = {}, bullets = [], enemies = [], enemyBullets = [], particles = [];
+let highScore = 0, gameRunning = false, player, lastHealthRegen = Date.now(), enemyTimer;
+
+const settings = {
+  playerSpeed:6,
+  bulletSpeed:15,
+  enemySpawn:1500,
+  playerSize:50,
+  enemySize:40,
+  enemySpeed:2.5,
+  enemyBulletSpeed:5,
+  healthRegen:true,
+  enemyFire:true,
+  playerTrail:true,
+  bulletTrail:true,
+  enemyFireInterval:2000,
+  difficulty:'Medium'
+};
+
+let mouse = {x:WIDTH/2, y:HEIGHT/2};
+let stars = [];
+for(let i=0;i<150;i++) stars.push({x:Math.random()*WIDTH, y:Math.random()*HEIGHT, size:Math.random()*2+1, speed:Math.random()*0.5+0.2});
+
+// --- Player ---
+class Player{
+  constructor(x,y){ this.x=x; this.y=y; this.health=100; this.score=0; this.angle=0; this.boost=false;}
+  update(){
+    this.angle = Math.atan2(mouse.y-(this.y+settings.playerSize/2), mouse.x-(this.x+settings.playerSize/2));
+    if(keys['w'] || keys['up']) {
+        let dx = mouse.x - (this.x + settings.playerSize/2);
+        let dy = mouse.y - (this.y + settings.playerSize/2);
+        let dist = Math.hypot(dx, dy);
+        if(dist > 1) {
+            dx /= dist; dy /= dist;
+            let speed = this.boost ? settings.playerSpeed*2 : settings.playerSpeed;
+            this.x += dx * speed; this.y += dy * speed;
+        }
+        if(settings.playerTrail) particles.push({x:this.x+settings.playerSize/2, y:this.y+settings.playerSize/2, size:3, color:'cyan', alpha:1});
+    }
+    if(keys['s'] || keys['down']) this.y += settings.playerSpeed;
+    if(keys['a'] || keys['left']) this.x -= settings.playerSpeed;
+    if(keys['d'] || keys['right']) this.x += settings.playerSpeed;
+    this.x = Math.max(0, Math.min(WIDTH-settings.playerSize, this.x));
+    this.y = Math.max(0, Math.min(HEIGHT-settings.playerSize, this.y));
+    if(settings.healthRegen && Date.now()-lastHealthRegen>2000){ if(this.health<100)this.health++; lastHealthRegen=Date.now();}
+  }
+  draw(){
+    let grad=ctx.createRadialGradient(this.x+settings.playerSize/2,this.y+settings.playerSize/2,5,this.x+settings.playerSize/2,this.y+settings.playerSize/2,settings.playerSize/2);
+    grad.addColorStop(0,'#00f'); grad.addColorStop(1,'#0044ff'); ctx.fillStyle=grad;
+    ctx.beginPath(); ctx.arc(this.x+settings.playerSize/2,this.y+settings.playerSize/2,settings.playerSize/2,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle='yellow'; ctx.lineWidth=4;
+    ctx.beginPath(); ctx.moveTo(this.x+settings.playerSize/2,this.y+settings.playerSize/2);
+    ctx.lineTo(this.x+settings.playerSize/2+Math.cos(this.angle)*settings.playerSize/2,
+               this.y+settings.playerSize/2+Math.sin(this.angle)*settings.playerSize/2);
+    ctx.stroke();
+  }
+}
+
+class Bullet{ constructor(x,y,angle){ this.x=x; this.y=y; this.angle=angle; } update(){ this.x+=settings.bulletSpeed*Math.cos(this.angle); this.y+=settings.bulletSpeed*Math.sin(this.angle); if(settings.bulletTrail) particles.push({x:this.x,y:this.y,size:2,color:'yellow',alpha:1}); } draw(){ ctx.fillStyle='red'; ctx.beginPath(); ctx.arc(this.x,this.y,7,0,Math.PI*2); ctx.fill(); } }
+class EnemyBullet{ constructor(x,y,angle){ this.x=x; this.y=y; this.angle=angle; } update(){ this.x+=settings.enemyBulletSpeed*Math.cos(this.angle); this.y+=settings.enemyBulletSpeed*Math.sin(this.angle); } draw(){ ctx.fillStyle='orange'; ctx.beginPath(); ctx.arc(this.x,this.y,6,0,Math.PI*2); ctx.fill(); } }
+class Enemy{ constructor(){ this.x=Math.random()*(WIDTH-settings.enemySize); this.y=Math.random()*(HEIGHT-settings.enemySize); this.health=25; this.lastFire=Date.now(); } 
+  update(){
+    let dx=player.x-this.x; let dy=player.y-this.y; let dist=Math.hypot(dx,dy); if(dist!=0){ dx/=dist; dy/=dist; this.x+=dx*settings.enemySpeed; this.y+=dy*settings.enemySpeed;}
+    if(settings.enemyFire && Date.now()-this.lastFire>settings.enemyFireInterval){ 
+      let angle=Math.atan2(player.y-(this.y+settings.enemySize/2),player.x-(this.x+settings.enemySize/2));
+      enemyBullets.push(new EnemyBullet(this.x+settings.enemySize/2,this.y+settings.enemySize/2,angle)); 
+      this.lastFire=Date.now();
+    }
+  }
+  draw(){ let grad=ctx.createRadialGradient(this.x+settings.enemySize/2,this.y+settings.enemySize/2,5,this.x+settings.enemySize/2,this.y+settings.enemySize/2,settings.enemySize/2); grad.addColorStop(0,'#555'); grad.addColorStop(1,'#222'); ctx.fillStyle=grad; ctx.beginPath(); ctx.arc(this.x+settings.enemySize/2,this.y+settings.enemySize/2,settings.enemySize/2,0,Math.PI*2); ctx.fill(); ctx.fillStyle='red'; ctx.fillRect(this.x,this.y-8,settings.enemySize,6); ctx.fillStyle='lime'; ctx.fillRect(this.x,this.y-8,settings.enemySize*(this.health/25),6);}
+}
+
+function drawParticles(){ for(let i=particles.length-1;i>=0;i--){ let p=particles[i]; ctx.fillStyle='rgba(255,255,0,'+p.alpha+')'; ctx.beginPath(); ctx.arc(p.x,p.y,p.size,0,Math.PI*2); ctx.fill(); p.size-=0.1; p.alpha-=0.02; if(p.size<=0||p.alpha<=0) particles.splice(i,1); } }
+function spawnEnemy(){ if(gameRunning) enemies.push(new Enemy()); }
+
+function setupTouchButtons(){
+  const up=document.getElementById('upBtn'), down=document.getElementById('downBtn'), left=document.getElementById('leftBtn'), right=document.getElementById('rightBtn');
+  const fire=document.getElementById('fireBtn'), boost=document.getElementById('boostBtn');
+  up.addEventListener('touchstart',()=>keys['up']=true); up.addEventListener('touchend',()=>keys['up']=false);
+  down.addEventListener('touchstart',()=>keys['down']=true); down.addEventListener('touchend',()=>keys['down']=false);
+  left.addEventListener('touchstart',()=>keys['left']=true); left.addEventListener('touchend',()=>keys['left']=false);
+  right.addEventListener('touchstart',()=>keys['right']=true); right.addEventListener('touchend',()=>keys['right']=false);
+  fire.addEventListener('touchstart',()=>bullets.push(new Bullet(player.x+settings.playerSize/2,player.y+settings.playerSize/2,player.angle)));
+  boost.addEventListener('touchstart',()=>player.boost=true);
+  boost.addEventListener('touchend',()=>player.boost=false);
+}
+
+canvas.addEventListener('mousemove',e=>{ mouse.x=e.clientX; mouse.y=e.clientY; });
+canvas.addEventListener('mousedown',()=>{ bullets.push(new Bullet(player.x+settings.playerSize/2,player.y+settings.playerSize/2,player.angle)); });
+
+function applyDifficulty(level){
+  settings.difficulty = level;
+  if(level==='Easy'){ settings.enemySpeed=1.5; settings.enemySpawn=2500; settings.enemyFireInterval=3000;}
+  if(level==='Medium'){ settings.enemySpeed=2.5; settings.enemySpawn=1500; settings.enemyFireInterval=2000;}
+  if(level==='Hard'){ settings.enemySpeed=3.5; settings.enemySpawn=1000; settings.enemyFireInterval=1500;}
+}
+
+function startGame(){
+  document.getElementById('ui').style.display='none';
+  document.getElementById('touchControls').style.display='flex';
+  document.getElementById('fireBtn').style.display='flex';
+  document.getElementById('boostBtn').style.display='flex';
+  player = new Player(WIDTH/2, HEIGHT/2);
+  bullets=[]; enemies=[]; enemyBullets=[]; particles=[]; lastHealthRegen=Date.now();
+  gameRunning=true;
+  clearInterval(enemyTimer);
+  enemyTimer=setInterval(spawnEnemy, settings.enemySpawn);
+  setupTouchButtons();
+  requestAnimationFrame(gameLoop);
+}
+
+function gameOver(){
+  gameRunning=false; clearInterval(enemyTimer);
+  const ui=document.getElementById('ui'); ui.style.display='flex';
+  ui.innerHTML=`<h1 style="color:red;font-size:60px;text-shadow:2px 2px 8px #000;">Game Over</h1>
+  <h2 style="color:white;">Score: ${player.score} | High Score: ${highScore}</h2>
+  <button id="replayBtn" style="background:linear-gradient(45deg,#00f,#0ff);color:white;">Replay</button>
+  <button id="mainMenuBtn" style="background:linear-gradient(45deg,#f00,#900);color:white;">Main Menu</button>`;
+  document.getElementById('replayBtn').onclick=startGame;
+  document.getElementById('mainMenuBtn').onclick=showMainMenu;
+}
+
+function showMainMenu(){
+  const ui=document.getElementById('ui'); ui.style.display='flex';
+  ui.innerHTML = `<h1 style="color:yellow;font-size:60px;text-shadow:2px 2px 8px #000;">Asas Shot.io</h1>
+  <button id="startBtn" style="background:linear-gradient(45deg,#00f,#0ff); color:white;">Start Game</button>
+  <button id="settingsBtn" style="background:linear-gradient(45deg,#f00,#900); color:white;">Settings</button>`;
+  document.getElementById('startBtn').onclick=startGame;
+  document.getElementById('settingsBtn').onclick=showSettings;
+}
+
+function showSettings(){
+  const ui=document.getElementById('ui'); ui.style.display='flex';
+  ui.innerHTML = `<h1 style="color:red;font-size:50px;">Settings</h1>
+  <label>Difficulty:
+    <select id="difficultySelect">
+      <option value="Easy" ${settings.difficulty==='Easy'?'selected':''}>Easy</option>
+      <option value="Medium" ${settings.difficulty==='Medium'?'selected':''}>Medium</option>
+      <option value="Hard" ${settings.difficulty==='Hard'?'selected':''}>Hard</option>
+    </select>
+  </label><br>
+  <label><input type="checkbox" id="regenToggle" ${settings.healthRegen?'checked':''}/> Health Regen</label><br>
+  <label><input type="checkbox" id="enemyFireToggle" ${settings.enemyFire?'checked':''}/> Enemy Fire</label><br>
+  <label><input type="checkbox" id="playerTrailToggle" ${settings.playerTrail?'checked':''}/> Player Trail</label><br>
+  <label><input type="checkbox" id="bulletTrailToggle" ${settings.bulletTrail?'checked':''}/> Bullet Trail</label><br>
+  <button id="backBtn" style="background:linear-gradient(45deg,#ff0000,#900); color:white;">Back to Menu</button>`;
+
+  document.getElementById('difficultySelect').onchange=(e)=>applyDifficulty(e.target.value);
+  document.getElementById('regenToggle').onchange=(e)=>settings.healthRegen=e.target.checked;
+  document.getElementById('enemyFireToggle').onchange=(e)=>settings.enemyFire=e.target.checked;
+  document.getElementById('playerTrailToggle').onchange=(e)=>settings.playerTrail=e.target.checked;
+  document.getElementById('bulletTrailToggle').onchange=(e)=>settings.bulletTrail=e.target.checked;
+  document.getElementById('backBtn').onclick=showMainMenu;
+}
+
+function gameLoop(){
+  ctx.fillStyle='black'; ctx.fillRect(0,0,WIDTH,HEIGHT);
+  for(let s of stars){ ctx.fillStyle='white'; ctx.fillRect(s.x,s.y,s.size,s.size); s.y+=s.speed; if(s.y>HEIGHT)s.y=0; }
+  player.update(); player.draw();
+  for(let i=bullets.length-1;i>=0;i--){ let b=bullets[i]; b.update(); b.draw(); if(b.x<0||b.x>WIDTH||b.y<0||b.y>HEIGHT) bullets.splice(i,1); }
+  for(let i=enemyBullets.length-1;i>=0;i--){ let b=enemyBullets[i]; b.update(); b.draw(); 
+    if(b.x>player.x && b.x<player.x+settings.playerSize && b.y>player.y && b.y<player.y+settings.playerSize){ player.health-=10; enemyBullets.splice(i,1); if(player.health<=0){ if(player.score>highScore) highScore=player.score; gameOver(); return; } } 
+    if(b.x<0||b.x>WIDTH||b.y<0||b.y>HEIGHT) enemyBullets.splice(i,1);}
+  for(let i=enemies.length-1;i>=0;i--){ let e=enemies[i]; e.update(); e.draw(); 
+    for(let j=bullets.length-1;j>=0;j--){ let b=bullets[j]; if(b.x>e.x && b.x<e.x+settings.enemySize && b.y>e.y && b.y<e.y+settings.enemySize){ e.health-=10; bullets.splice(j,1); if(e.health<=0){ enemies.splice(i,1); player.score++; if(player.score>highScore) highScore=player.score; break; } } } 
+    if(e.x+settings.enemySize>player.x && e.x<player.x+settings.playerSize && e.y+settings.enemySize>player.y && e.y<player.y+settings.playerSize){ player.health-=1; if(player.health<=0){ if(player.score>highScore) highScore=player.score; gameOver(); return; } } }
+  drawParticles();
+  ctx.fillStyle='red'; ctx.fillRect(10,10,200,20);
+  ctx.fillStyle='lime'; ctx.fillRect(10,10,200*(player.health/100),20);
+  ctx.fillStyle='white'; ctx.font='20px Arial'; ctx.fillText('Score: '+player.score,10,50); ctx.fillText('High Score: '+highScore,10,80);
+  if(gameRunning) requestAnimationFrame(gameLoop);
+}
+
+window.addEventListener('keydown',e=>{
+  if(e.key==='w') keys['w']=true;
+  if(e.key==='s') keys['s']=true;
+  if(e.key==='a') keys['a']=true;
+  if(e.key==='d') keys['d']=true;
+  if(e.key==='ArrowUp') keys['up']=true;
+  if(e.key==='ArrowDown') keys['down']=true;
+  if(e.key==='ArrowLeft') keys['left']=true;
+  if(e.key==='ArrowRight') keys['right']=true;
+  if(e.key==='Shift') player.boost=true;
+});
+window.addEventListener('keyup',e=>{
+  if(e.key==='w') keys['w']=false;
+  if(e.key==='s') keys['s']=false;
+  if(e.key==='a') keys['a']=false;
+  if(e.key==='d') keys['d']=false;
+  if(e.key==='ArrowUp') keys['up']=false;
+  if(e.key==='ArrowDown') keys['down']=false;
+  if(e.key==='ArrowLeft') keys['left']=false;
+  if(e.key==='ArrowRight') keys['right']=false;
+  if(e.key==='Shift') player.boost=false;
+});
+
+showMainMenu();
+</script>
+</body>
+</html>
